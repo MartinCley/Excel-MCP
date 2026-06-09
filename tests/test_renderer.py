@@ -94,6 +94,38 @@ def test_download_path_returns_xlsx_blob():
     assert wb.active.title == "Ventes par région"
 
 
+def test_download_http_route(tmp_path, monkeypatch):
+    """La route /download/{token} sert le fichier en pièce jointe."""
+    monkeypatch.setenv("EXCEL_MCP_DOWNLOAD_DIR", str(tmp_path))
+    import importlib
+
+    import excel_mcp.downloads as downloads
+
+    importlib.reload(downloads)
+
+    from starlette.testclient import TestClient
+
+    from excel_mcp.renderer import render_workbook
+    from excel_mcp.server import mcp
+    from excel_mcp.storage import serialize_workbook
+
+    spec = WorkbookSpec.model_validate(
+        json.loads((Path(__file__).parents[1] / "examples" / "example_spec.json").read_text())
+    )
+    data = serialize_workbook(render_workbook(spec))
+    token = downloads.store_file(data, "rapport.xlsx")
+
+    client = TestClient(mcp.streamable_http_app())
+    r = client.get(f"/download/{token}")
+    assert r.status_code == 200
+    assert "spreadsheetml" in r.headers["content-type"]
+    assert 'filename="rapport.xlsx"' in r.headers["content-disposition"]
+    assert r.content == data
+    assert client.get("/download/inconnu").status_code == 404
+
+    importlib.reload(downloads)
+
+
 def test_save_workbook_naming_convention(tmp_path, monkeypatch):
     monkeypatch.setenv("EXCEL_MCP_EXPORT_DIR", str(tmp_path))
     # Recharger le module storage pour prendre en compte la variable d'env.

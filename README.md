@@ -37,6 +37,12 @@ Bibliothèque : **openpyxl** (recommandée dans la note).
 > (sans `project`) renvoie donc le fichier en téléchargement. Le dépôt
 > (`project`) ne réussit qu'avec un **compte de service disposant des droits
 > d'écriture** (client_credentials injectés par La Fabrique).
+>
+> **Lien de téléchargement.** Comme certains clients MCP n'affichent pas les
+> ressources binaires, le serveur expose aussi une route HTTP
+> `GET /download/{token}` et renvoie un **lien cliquable** dans sa réponse (en
+> plus du blob). Renseigne `EXCEL_MCP_PUBLIC_URL` avec l'URL publique du tool
+> pour que le lien soit absolu et cliquable depuis le navigateur.
 
 ### Capacités de rendu
 
@@ -138,6 +144,7 @@ docker run --rm -p 8000:8000 --env-file .env excel-cleyrop-mcp
 | `MCP_PORT` | globale | `8000` (= « port exposé » de l'instance) |
 | `MCP_HOST` | globale (option) | `0.0.0.0` |
 | `MCP_TRANSPORT` | globale (option) | `streamable-http` |
+| `EXCEL_MCP_PUBLIC_URL` | globale (recommandé) | URL publique du tool (sans `/mcp`), pour les liens de téléchargement. À défaut, déduite des en-têtes `X-Forwarded-Host`/`Host`. |
 | *(client credentials cleyrop-sdk)* | globale | injectées par La Fabrique (sinon `.env`) |
 
 ## 4. Usage local (client MCP de bureau, stdio)

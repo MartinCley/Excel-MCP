@@ -21,10 +21,13 @@ import json
 import os
 import tempfile
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import BlobResourceContents, EmbeddedResource, TextContent
 from pydantic import Field
+from starlette.requests import Request
+from starlette.responses import FileResponse, PlainTextResponse
 
+from . import downloads
 from .cleyrop_io import CleyropUploader
 from .models import WorkbookSpec
 from .renderer import render_workbook
@@ -37,6 +40,26 @@ from .storage import (
 )
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _public_base_url(ctx: Context | None) -> str:
+    """Base URL externe pour les liens de téléchargement.
+
+    Priorité : EXCEL_MCP_PUBLIC_URL (recommandé en prod), sinon en-têtes de la
+    requête MCP courante (X-Forwarded-*/Host), sinon chaîne vide (lien relatif).
+    """
+    base = os.environ.get("EXCEL_MCP_PUBLIC_URL", "").strip().rstrip("/")
+    if base:
+        return base
+    try:
+        req: Request = ctx.request_context.request  # type: ignore[union-attr]
+        host = req.headers.get("x-forwarded-host") or req.headers.get("host")
+        proto = req.headers.get("x-forwarded-proto") or req.url.scheme or "https"
+        if host:
+            return f"{proto}://{host}".rstrip("/")
+    except Exception:
+        pass
+    return ""
 
 mcp = FastMCP(
     "excel-cleyrop",
@@ -53,6 +76,15 @@ mcp = FastMCP(
         "generate_excel avec ce projet. Utilise get_excel_schema en cas de doute."
     ),
 )
+
+
+@mcp.custom_route("/download/{token}", methods=["GET"])
+async def download_file(request: Request):
+    """Sert un fichier généré (lien de téléchargement cliquable)."""
+    path = downloads.resolve(request.path_params.get("token", ""))
+    if path is None:
+        return PlainTextResponse("Fichier introuvable ou expiré.", status_code=404)
+    return FileResponse(path, media_type=XLSX_MIME, filename=path.name)
 
 
 @mcp.tool(structured_output=False)
@@ -73,6 +105,7 @@ def generate_excel(
     user: str | None = Field(
         None, description="Identifiant/email du demandeur, pour le nommage et l'audit."
     ),
+    ctx: Context | None = None,
 ) -> list:
     """Génère un classeur Excel (.xlsx) et le livre à l'utilisateur.
 
@@ -135,9 +168,16 @@ def generate_excel(
             )
         ]
 
-    # --- Livraison par téléchargement (défaut) : blob xlsx embarqué ---
+    # --- Livraison par téléchargement (défaut) ---
     data = serialize_workbook(workbook)
     meta = bytes_metadata(data, filename)
+
+    # 1) Lien HTTP cliquable (fonctionne même si le client n'affiche pas les blobs).
+    token = downloads.store_file(data, filename)
+    base = _public_base_url(ctx)
+    url = f"{base}/download/{token}" if base else f"/download/{token}"
+
+    # 2) Blob embarqué (pour les clients MCP qui savent le rendre).
     resource = EmbeddedResource(
         type="resource",
         resource=BlobResourceContents(
@@ -149,9 +189,10 @@ def generate_excel(
     summary = TextContent(
         type="text",
         text=(
-            f"✓ Fichier Excel généré : {filename} (thème {spec.theme}).\n"
-            f"Feuilles : {sheets_recap}. Taille : {meta['size_bytes']} octets.\n"
-            "Le fichier est joint ci-dessous, prêt à être téléchargé. "
+            f"✓ Fichier Excel généré : **{filename}** (thème {spec.theme}).\n"
+            f"Feuilles : {sheets_recap}. Taille : {meta['size_bytes']} octets.\n\n"
+            f"👉 **[Télécharger le fichier]({url})**\n"
+            f"Lien direct : {url}\n\n"
             "Pour le déposer dans un projet Cleyrop, relance avec `project` "
             "(nécessite un compte de service avec droits d'écriture)."
         ),
