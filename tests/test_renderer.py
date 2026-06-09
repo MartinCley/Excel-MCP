@@ -63,6 +63,37 @@ def test_currency_format_applied(tmp_path):
     assert "€" in ws.cell(row=4, column=ca_col).number_format
 
 
+def test_download_path_returns_xlsx_blob():
+    """Sans `project`, generate_excel renvoie un blob xlsx téléchargeable."""
+    import asyncio
+    import base64
+    import io
+
+    from openpyxl import load_workbook
+
+    from excel_mcp.server import mcp
+
+    spec = json.loads(
+        (Path(__file__).parents[1] / "examples" / "example_spec.json").read_text()
+    )
+
+    async def call():
+        res = await mcp.call_tool("generate_excel", {"spec": spec})
+        return res[0] if isinstance(res, tuple) else res
+
+    content = asyncio.run(call())
+    kinds = [getattr(b, "type", None) for b in content]
+    assert "text" in kinds and "resource" in kinds
+
+    emb = next(b for b in content if getattr(b, "type", None) == "resource")
+    assert emb.resource.mimeType == (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    data = base64.b64decode(emb.resource.blob)
+    wb = load_workbook(io.BytesIO(data))  # le blob est un vrai classeur
+    assert wb.active.title == "Ventes par région"
+
+
 def test_save_workbook_naming_convention(tmp_path, monkeypatch):
     monkeypatch.setenv("EXCEL_MCP_EXPORT_DIR", str(tmp_path))
     # Recharger le module storage pour prendre en compte la variable d'env.

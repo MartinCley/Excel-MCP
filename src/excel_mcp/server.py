@@ -16,17 +16,27 @@ Transport : streamable-http en conteneur (main.py), stdio en local
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import tempfile
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import BlobResourceContents, EmbeddedResource, TextContent
 from pydantic import Field
 
 from .cleyrop_io import CleyropUploader
 from .models import WorkbookSpec
 from .renderer import render_workbook
-from .storage import EXPORT_DIR, build_filename, file_metadata, save_workbook
+from .storage import (
+    EXPORT_DIR,
+    build_filename,
+    bytes_metadata,
+    file_metadata,
+    serialize_workbook,
+)
+
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 mcp = FastMCP(
     "excel-cleyrop",
@@ -45,14 +55,15 @@ mcp = FastMCP(
 )
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def generate_excel(
     spec: WorkbookSpec,
     project: str | None = Field(
         None,
         description=(
-            "Id ou slug du projet Cleyrop de destination (cf. cleyrop_list_projects). "
-            "Si absent, le fichier est sauvegardé localement (mode test)."
+            "Id ou slug du projet Cleyrop où DÉPOSER le fichier (cf. "
+            "cleyrop_list_projects). Nécessite un compte de service avec droits "
+            "d'écriture. Si absent, le fichier est renvoyé en TÉLÉCHARGEMENT."
         ),
     ),
     cleyrop_folder: str | None = Field(
@@ -62,76 +73,90 @@ def generate_excel(
     user: str | None = Field(
         None, description="Identifiant/email du demandeur, pour le nommage et l'audit."
     ),
-) -> dict:
-    """Génère un classeur Excel (.xlsx) et le dépose dans un projet Cleyrop.
+) -> list:
+    """Génère un classeur Excel (.xlsx) et le livre à l'utilisateur.
 
     Le LLM appelant fournit le CONTENU (feuilles, colonnes typées, lignes,
     options comme totaux/graphiques). Le serveur construit le fichier, applique
     le thème, puis :
-      - si `project` est fourni : dépose le fichier dans les données de travail
-        du projet Cleyrop (via cleyrop-sdk) et renvoie l'id du fichier déposé ;
-      - sinon : sauvegarde le fichier localement (fallback de test).
-
-    Retourne les métadonnées du fichier (nom, taille, sha256) et sa destination.
+      - sans `project` (défaut) : renvoie le fichier comme **ressource
+        téléchargeable** (blob xlsx) que le client peut proposer en
+        téléchargement local ;
+      - avec `project` : tente de **déposer** le fichier dans les données de
+        travail du projet Cleyrop (nécessite des droits d'écriture — un token
+        personnel Cleyrop est en lecture seule et échouera ; il faut un compte
+        de service).
     """
     workbook = render_workbook(spec)
     slug_source = spec.title or (spec.sheets[0].name if spec.sheets else "export")
-
-    sheets_info = [
-        {"name": s.name, "rows": len(s.rows), "columns": len(s.columns)}
-        for s in spec.sheets
-    ]
-
-    # --- Mode local (fallback de test, sans projet Cleyrop) ---
-    if not project:
-        meta = save_workbook(workbook, spec.doc_type, slug_source, user)
-        meta.update(
-            destination="local",
-            sheets=sheets_info,
-            theme=spec.theme,
-            message=(
-                f"Fichier Excel généré localement : {meta['filename']} "
-                f"({len(spec.sheets)} feuille(s), {meta['size_bytes']} octets). "
-                "Fournis `project` pour le déposer dans un projet Cleyrop."
-            ),
-        )
-        return meta
-
-    # --- Mode Cleyrop : génération en fichier temporaire puis upload ---
     filename = build_filename(spec.doc_type, slug_source, user)
-    tmp_path = os.path.join(tempfile.gettempdir(), filename)
-    try:
-        workbook.save(tmp_path)
-        meta = file_metadata(tmp_path)
-        with CleyropUploader() as up:
-            project_id = up.resolve_project_id(project)
-            folder_id = up.ensure_folder(project_id, cleyrop_folder)
-            resp = up.upload(
-                tmp_path, project_id=project_id, folder_id=folder_id, filename=filename
-            )
-    except Exception as e:  # erreurs SDK / config Cleyrop
-        return {"error": f"Échec du dépôt dans le projet Cleyrop : {e}"}
-    finally:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
+    sheets_recap = ", ".join(f"{s.name} ({len(s.rows)} lignes)" for s in spec.sheets)
 
-    meta.update(
-        destination="cleyrop",
-        project=project,
-        project_id=project_id,
-        cleyrop_folder=cleyrop_folder,
-        cleyrop_file_id=getattr(resp, "id", None),
-        sheets=sheets_info,
-        theme=spec.theme,
-        message=(
-            f"Fichier Excel '{filename}' déposé dans le projet Cleyrop {project!r} "
-            f"({len(spec.sheets)} feuille(s), {meta['size_bytes']} octets)"
-            + (f", dossier '{cleyrop_folder}'." if cleyrop_folder else ".")
+    # --- Dépôt dans un projet Cleyrop (si demandé) ---
+    if project:
+        tmp_path = os.path.join(tempfile.gettempdir(), filename)
+        try:
+            workbook.save(tmp_path)
+            meta = file_metadata(tmp_path)
+            with CleyropUploader() as up:
+                project_id = up.resolve_project_id(project)
+                folder_id = up.ensure_folder(project_id, cleyrop_folder)
+                resp = up.upload(
+                    tmp_path, project_id=project_id, folder_id=folder_id, filename=filename
+                )
+        except Exception as e:  # erreurs SDK / droits / config Cleyrop
+            return [
+                TextContent(
+                    type="text",
+                    text=(
+                        f"❌ Échec du dépôt dans le projet {project!r} : {e}\n\n"
+                        "Rappel : un token personnel Cleyrop est en LECTURE SEULE — "
+                        "le dépôt exige un compte de service avec droits d'écriture "
+                        "(client_credentials). Tu peux relancer sans `project` pour "
+                        "obtenir le fichier en téléchargement, ou lancer "
+                        "`cleyrop_diagnose` pour vérifier l'authentification."
+                    ),
+                )
+            ]
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        loc = f", dossier '{cleyrop_folder}'" if cleyrop_folder else ""
+        return [
+            TextContent(
+                type="text",
+                text=(
+                    f"✓ Fichier '{filename}' déposé dans le projet Cleyrop {project!r}{loc}.\n"
+                    f"Feuilles : {sheets_recap}. Taille : {meta['size_bytes']} octets. "
+                    f"id Cleyrop : {getattr(resp, 'id', '?')}."
+                ),
+            )
+        ]
+
+    # --- Livraison par téléchargement (défaut) : blob xlsx embarqué ---
+    data = serialize_workbook(workbook)
+    meta = bytes_metadata(data, filename)
+    resource = EmbeddedResource(
+        type="resource",
+        resource=BlobResourceContents(
+            uri=f"excel://exports/{filename}",
+            mimeType=XLSX_MIME,
+            blob=base64.b64encode(data).decode("ascii"),
         ),
     )
-    return meta
+    summary = TextContent(
+        type="text",
+        text=(
+            f"✓ Fichier Excel généré : {filename} (thème {spec.theme}).\n"
+            f"Feuilles : {sheets_recap}. Taille : {meta['size_bytes']} octets.\n"
+            "Le fichier est joint ci-dessous, prêt à être téléchargé. "
+            "Pour le déposer dans un projet Cleyrop, relance avec `project` "
+            "(nécessite un compte de service avec droits d'écriture)."
+        ),
+    )
+    return [summary, resource]
 
 
 @mcp.tool()

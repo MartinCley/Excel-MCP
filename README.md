@@ -27,9 +27,16 @@ Bibliothèque : **openpyxl** (recommandée dans la note).
 
 | Tool | Rôle |
 |------|------|
-| `generate_excel(spec, project=None, cleyrop_folder=None, user=None)` | Génère le .xlsx et le dépose dans un projet Cleyrop. Sans `project` : sauvegarde locale (mode test). |
+| `generate_excel(spec, project=None, cleyrop_folder=None, user=None)` | Génère le .xlsx. **Sans `project`** : renvoie le fichier en **ressource téléchargeable** (blob xlsx). **Avec `project`** : tente le dépôt dans les données de travail (nécessite des droits d'écriture). |
 | `cleyrop_list_projects()` | Lister les projets Cleyrop (id / slug) pour le paramètre `project` |
+| `cleyrop_diagnose()` | Diagnostiquer l'authentification Cleyrop (sans fuite de secret) |
 | `get_excel_schema()` | JSON Schema complet de la `WorkbookSpec` attendue |
+
+> **Téléchargement vs dépôt.** Les **tokens personnels Cleyrop sont en lecture
+> seule** : ils ne permettent pas d'écrire dans un projet. Le mode par défaut
+> (sans `project`) renvoie donc le fichier en téléchargement. Le dépôt
+> (`project`) ne réussit qu'avec un **compte de service disposant des droits
+> d'écriture** (client_credentials injectés par La Fabrique).
 
 ### Capacités de rendu
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import io
 import os
 import re
 import unicodedata
@@ -36,6 +37,23 @@ def build_filename(doc_type: str, slug_source: str, user: str | None, ext: str =
     timestamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     user_part = _slugify(user.split("@")[0], 24) if user else "anon"
     return f"{timestamp}_{user_part}_{_slugify(doc_type, 20)}_{_slugify(slug_source)}.{ext}"
+
+
+def serialize_workbook(wb: Workbook) -> bytes:
+    """Sérialise le classeur en mémoire (pas d'écriture disque)."""
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
+def bytes_metadata(data: bytes, filename: str) -> dict:
+    """Métadonnées d'un contenu binaire en mémoire : taille, checksum, date."""
+    return {
+        "filename": filename,
+        "size_bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "created_at": dt.datetime.now().isoformat(timespec="seconds"),
+    }
 
 
 def file_metadata(path: str | Path) -> dict:
