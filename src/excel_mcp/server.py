@@ -122,21 +122,32 @@ def generate_excel(
 
     Le LLM appelant fournit le CONTENU (feuilles, colonnes typées, lignes,
     options comme totaux/graphiques). Le serveur construit le fichier, applique
-    le thème, puis :
-      - sans `project` (défaut) : renvoie le fichier comme **ressource
-        téléchargeable** (blob xlsx) que le client peut proposer en
-        téléchargement local ;
-      - avec `project` : tente de **déposer** le fichier dans les données de
-        travail du projet Cleyrop (nécessite des droits d'écriture — un token
-        personnel Cleyrop est en lecture seule et échouera ; il faut un compte
-        de service).
+    le thème, puis le livre :
+      - si un projet est ciblé (`project`, ou défaut EXCEL_MCP_DEFAULT_PROJECT /
+        CLEYROP_PROJECT_SLUG) : **dépose** le fichier dans les données de travail
+        du projet Cleyrop, où l'utilisateur le télécharge via l'UI. Nécessite un
+        compte de service avec droits d'écriture (un token personnel est en
+        lecture seule).
+      - sinon : renvoie un lien de téléchargement HTTP (utile seulement si le
+        tool a une URL publique, EXCEL_MCP_PUBLIC_URL) + le blob embarqué.
     """
     workbook = render_workbook(spec)
     slug_source = spec.title or (spec.sheets[0].name if spec.sheets else "export")
     filename = build_filename(spec.doc_type, slug_source, user)
     sheets_recap = ", ".join(f"{s.name} ({len(s.rows)} lignes)" for s in spec.sheets)
 
-    # --- Dépôt dans un projet Cleyrop (si demandé) ---
+    # Projet par défaut (déploiement 100% interne sans URL publique) : on dépose
+    # dans les données de travail plutôt que de renvoyer un lien injoignable.
+    if not project:
+        project = (
+            os.environ.get("EXCEL_MCP_DEFAULT_PROJECT")
+            or os.environ.get("CLEYROP_PROJECT_SLUG")
+            or None
+        )
+        if project:
+            project = project.strip() or None
+
+    # --- Dépôt dans un projet Cleyrop (si demandé ou projet par défaut) ---
     if project:
         tmp_path = os.path.join(tempfile.gettempdir(), filename)
         try:
@@ -188,20 +199,30 @@ def generate_excel(
     base = _public_base_url(ctx)
     url = f"{base}/download/{token}" if base else f"/download/{token}"
 
-    logger.info("generate_excel download ready: %s -> %s", filename, url)
+    logger.info("generate_excel download ready: %s -> %s (base=%r)", filename, url, base)
 
-    # Canaux multiples pour maximiser les chances que l'URL atteigne l'utilisateur :
-    # 1) texte MINIMAL centré sur l'URL, avec consigne explicite de ne pas l'omettre ;
-    # 2) ResourceLink (lien de ressource) ; 3) blob embarqué.
-    summary = TextContent(
-        type="text",
-        text=(
+    if base:
+        # URL publique configurée : on pousse le LLM à transmettre le lien tel quel.
+        summary_text = (
             "IMPORTANT : transmets ce lien de téléchargement à l'utilisateur, "
             "TEL QUEL et en entier, sans le reformuler ni l'omettre.\n\n"
             f"{url}\n\n"
             f"(Fichier : {filename} — feuilles : {sheets_recap})"
-        ),
-    )
+        )
+    else:
+        # Pas d'URL publique (déploiement interne) : le lien n'est PAS joignable
+        # depuis le navigateur -> orienter vers le dépôt dans un projet.
+        summary_text = (
+            f"Fichier Excel généré ({filename}, feuilles : {sheets_recap}), mais "
+            "AUCUN moyen de téléchargement direct n'est disponible : ce tool n'a "
+            "pas d'URL publique (EXCEL_MCP_PUBLIC_URL non défini).\n\n"
+            "Pour livrer le fichier à l'utilisateur, relance `generate_excel` en "
+            "précisant `project` (id ou slug d'un projet Cleyrop) : le fichier "
+            "sera déposé dans les données de travail du projet, où l'utilisateur "
+            "pourra le télécharger depuis l'interface Cleyrop. Le dépôt nécessite "
+            "un compte de service avec droits d'écriture (cf. `cleyrop_diagnose`)."
+        )
+    summary = TextContent(type="text", text=summary_text)
     blob = EmbeddedResource(
         type="resource",
         resource=BlobResourceContents(
