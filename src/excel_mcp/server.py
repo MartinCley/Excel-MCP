@@ -158,6 +158,24 @@ def cleyrop_list_projects() -> str:
 
 
 @mcp.tool()
+def cleyrop_diagnose() -> dict:
+    """Diagnostique la connexion Cleyrop (auth + accès API), sans exposer de secret.
+
+    À utiliser quand un dépôt échoue. Renvoie le mode d'URL et d'auth réellement
+    vus par le serveur (token présent ? longueur ? secret ?), l'URL d'API
+    résolue, et le résultat d'un appel réel `me()` qui distingue : token absent
+    (variable non injectée -> redéployer), token invalide (401), réseau
+    injoignable, ou OK avec l'identité authentifiée.
+    """
+    from .cleyrop_io import auth_diagnostics
+
+    try:
+        return auth_diagnostics(live=True)
+    except Exception as e:  # ex: cleyrop-sdk non installé
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
+@mcp.tool()
 def get_excel_schema() -> str:
     """Retourne le JSON Schema complet de la spécification attendue par generate_excel.
 
