@@ -56,13 +56,28 @@ totaux (`sum/avg/count/min/max` via formules Excel) · mise en forme conditionne
 
 ## 1. Configuration côté Cleyrop
 
-Le `cleyrop-sdk` s'authentifie via `ClientConfig.from_env()` +
-`login_client_credentials()`. Dans un **Tool/App de La Fabrique**, les variables
-de client credentials sont normalement **injectées automatiquement**.
+Le client `cleyrop-sdk` est construit dans
+[src/excel_mcp/cleyrop_io.py](src/excel_mcp/cleyrop_io.py) selon le pattern de
+production des tools/apps Cleyrop. **Deux modes d'authentification** (le premier
+disponible est utilisé) :
 
-> Les noms exacts des variables dépendent de ton instance — vérifie-les dans la
+| Mode | Variables | Comportement |
+|------|-----------|--------------|
+| **Token pré-obtenu** | `CLEYROP_TOKEN` | Token de service ou **personnel**, utilisé tel quel (`Bearer`), aucun login. Peut être posé en **variable utilisateur** (engrenage du Tool) pour agir avec les droits de la personne. |
+| **Compte de service** | `CLEYROP_CLIENT_ID` + `CLEYROP_CLIENT_SECRET` | Flux `client_credentials`. |
+
+> ⚠️ `login_client_credentials()` n'est appelé **que** s'il y a un client_secret
+> **et** pas de token. (Le forcer systématiquement faisait échouer le dépôt quand
+> aucun secret n'était injecté, même avec un token valide — bug corrigé.)
+
+**Résolution des URL** (auto-détectée) : in-cluster par défaut (FQDN
+`apisix-gateway.<namespace>.svc.cluster.local`, `CLEYROP_NAMESPACE`), ou externe
+via `CLEYROP_DOMAIN`, ou override explicite via
+`CLEYROP_API_URL` + `CLEYROP_KEYCLOAK_URL`. Voir `.env.example`.
+
+> Dans un **Tool/App de La Fabrique**, ces variables sont normalement
+> **injectées automatiquement**. Détails :
 > [doc cleyrop-sdk](https://cleyrop.gitbook.io/docs/support-and-ressources/references-techniques-api-sdk/sdk-cleyrop-sdk).
-> Si l'injection ne suffit pas, renseigne-les dans `.env` (voir `.env.example`).
 
 Le package `cleyrop-sdk` est privé (registre GitLab) : l'installation nécessite
 `UV_INDEX_CLEYROP_SDK_GITLAB_USERNAME` / `..._PASSWORD` (injectées au build).

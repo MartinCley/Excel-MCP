@@ -1,8 +1,22 @@
 """Wrapper autour du cleyrop-sdk pour déposer un fichier généré dans les
 données de travail d'un projet Cleyrop.
 
-Authentification par client credentials (variables d'environnement injectées,
-comme pour une App / un Dataflow Cleyrop).
+Construction du client alignée sur le pattern de production des projets Cleyrop
+(cf. Assistant_Contrat) — important pour deux raisons :
+
+1. **Authentification flexible** : le SDK accepte trois modes. On utilise, dans
+   l'ordre de disponibilité :
+     - un token pré-obtenu  (CLEYROP_TOKEN) — token de service/personnel : il est
+       utilisé tel quel, AUCUN appel de login n'est nécessaire ;
+     - sinon le flux client_credentials (CLEYROP_CLIENT_SECRET) — compte de
+       service.
+   On n'appelle `login_client_credentials()` QUE s'il y a un client_secret ET
+   pas de token. (L'ancien code l'appelait toujours -> échec quand aucun secret
+   n'était injecté, même si un token était disponible.)
+
+2. **Résolution d'URL en cluster** : depuis un pod hors namespace `cleyrop`, la
+   forme courte `.svc` de `ClientConfig.internal()` ne résout pas ; on utilise le
+   FQDN `.svc.cluster.local`.
 
 L'import du SDK est paresseux : le serveur peut tourner en mode purement local
 (génération + sauvegarde disque) sans que `cleyrop-sdk` soit installé.
@@ -10,16 +24,80 @@ L'import du SDK est paresseux : le serveur peut tourner en mode purement local
 
 from __future__ import annotations
 
+import os
 from typing import Optional
+
+
+def _build_client():
+    """Construit un CleyropClient authentifié à partir de l'environnement.
+
+    Reproduit la logique de sélection de configuration utilisée en production
+    par les autres tools/apps Cleyrop.
+    """
+    try:
+        from cleyrop import CleyropClient
+        from cleyrop.config import ClientConfig
+    except ImportError as e:  # pragma: no cover - dépend de l'environnement
+        raise RuntimeError(
+            "cleyrop-sdk non installé : ajoute 'cleyrop-sdk' aux dépendances "
+            "(résolu au build via l'index GitLab privé)."
+        ) from e
+
+    client_id = os.getenv("CLEYROP_CLIENT_ID", "cleyrop-cli")
+    client_secret = os.getenv("CLEYROP_CLIENT_SECRET")
+    token = os.getenv("CLEYROP_TOKEN")
+    api_url = os.getenv("CLEYROP_API_URL")
+    keycloak_url = os.getenv("CLEYROP_KEYCLOAK_URL")
+    domain = os.getenv("CLEYROP_DOMAIN")
+
+    if api_url and keycloak_url:
+        # Mode override explicite (API/Keycloak fournis directement).
+        cfg = ClientConfig(
+            api_base_url=api_url,
+            keycloak_url=keycloak_url,
+            client_id=client_id,
+            client_secret=client_secret,
+            token=token,
+            verify_ssl=False,
+        )
+    elif domain:
+        # Mode externe via ingress (CLEYROP_DOMAIN) — lu par from_env().
+        cfg = ClientConfig.from_env()
+    else:
+        # Mode in-cluster : FQDN `.svc.cluster.local` (la forme courte `.svc`
+        # de ClientConfig.internal() ne résout pas depuis un pod hors namespace
+        # cleyrop).
+        namespace = os.getenv("CLEYROP_NAMESPACE", "cleyrop")
+        cfg = ClientConfig(
+            api_base_url=f"http://apisix-gateway.{namespace}.svc.cluster.local:80",
+            keycloak_url=f"http://keycloak-service.{namespace}.svc.cluster.local:8080",
+            client_id=client_id,
+            client_secret=client_secret,
+            token=token,
+            verify_ssl=False,
+        )
+
+    client = CleyropClient(cfg)
+
+    # Auth : token pré-obtenu -> utilisé tel quel (rien à faire) ;
+    # sinon client_credentials si un secret est disponible.
+    if cfg.token:
+        pass  # le client applique déjà le token (Authorization: Bearer ...)
+    elif cfg.client_secret:
+        client.login_client_credentials()
+    else:
+        raise RuntimeError(
+            "Authentification Cleyrop indisponible : ni CLEYROP_TOKEN (token de "
+            "service/personnel) ni CLEYROP_CLIENT_SECRET (flux client_credentials) "
+            "ne sont présents dans l'environnement. Renseigne l'un des deux dans "
+            "la configuration du Tool (voir .env.example)."
+        )
+    return client
 
 
 class CleyropUploader:
     def __init__(self) -> None:
-        # Import différé : n'exige `cleyrop-sdk` que lorsqu'on dépose réellement.
-        from cleyrop import CleyropClient, ClientConfig
-
-        self._client = CleyropClient(ClientConfig.from_env())
-        self._client.login_client_credentials()
+        self._client = _build_client()
 
     def close(self) -> None:
         close = getattr(self._client, "close", None)
