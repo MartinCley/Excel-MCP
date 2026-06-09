@@ -58,17 +58,23 @@ totaux (`sum/avg/count/min/max` via formules Excel) · mise en forme conditionne
 
 Le client `cleyrop-sdk` est construit dans
 [src/excel_mcp/cleyrop_io.py](src/excel_mcp/cleyrop_io.py) selon le pattern de
-production des tools/apps Cleyrop. **Deux modes d'authentification** (le premier
-disponible est utilisé) :
+production des tools/apps Cleyrop. **Deux modes d'authentification**, par ordre
+de priorité :
 
-| Mode | Variables | Comportement |
-|------|-----------|--------------|
-| **Token pré-obtenu** | `CLEYROP_TOKEN` | Token de service ou **personnel**, utilisé tel quel (`Bearer`), aucun login. Peut être posé en **variable utilisateur** (engrenage du Tool) pour agir avec les droits de la personne. |
-| **Compte de service** | `CLEYROP_CLIENT_ID` + `CLEYROP_CLIENT_SECRET` | Flux `client_credentials`. |
+| Priorité | Mode | Variables | Comportement |
+|----------|------|-----------|--------------|
+| 1 | **Compte de service** | `CLEYROP_CLIENT_ID` + `CLEYROP_CLIENT_SECRET` | Flux `client_credentials`. **Identité injectée par La Fabrique** au déploiement (rien à mettre dans le code — cf. Assistant_Contrat). Prioritaire si présent. |
+| 2 | **Token pré-obtenu** | `CLEYROP_TOKEN` | Token de service ou **personnel**, utilisé tel quel (`Bearer`), sans login. Utilisé seulement si aucun client_secret n'est présent. |
 
-> ⚠️ `login_client_credentials()` n'est appelé **que** s'il y a un client_secret
-> **et** pas de token. (Le forcer systématiquement faisait échouer le dépôt quand
-> aucun secret n'était injecté, même avec un token valide — bug corrigé.)
+> ⚠️ Le compte de service est **prioritaire sur** `CLEYROP_TOKEN` : un token
+> résiduel ou invalide ne peut donc pas masquer les client_credentials injectés
+> par la plateforme. Si tu veux forcer l'usage d'un token personnel, ne fournis
+> pas de client_secret.
+>
+> Les `CLEYROP_CLIENT_ID` / `CLEYROP_CLIENT_SECRET` ne sont **jamais** stockés
+> dans le dépôt : ils sont injectés par La Fabrique au niveau de l'instance
+> (le `.env` d'Assistant_Contrat ne les contient pas non plus). Le code se
+> contente de les lire via `os.getenv`.
 
 **Résolution des URL** (auto-détectée) : in-cluster par défaut (FQDN
 `apisix-gateway.<namespace>.svc.cluster.local`, `CLEYROP_NAMESPACE`), ou externe

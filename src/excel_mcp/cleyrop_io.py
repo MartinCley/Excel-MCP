@@ -4,15 +4,15 @@ données de travail d'un projet Cleyrop.
 Construction du client alignée sur le pattern de production des projets Cleyrop
 (cf. Assistant_Contrat) — important pour deux raisons :
 
-1. **Authentification flexible** : le SDK accepte trois modes. On utilise, dans
-   l'ordre de disponibilité :
-     - un token pré-obtenu  (CLEYROP_TOKEN) — token de service/personnel : il est
-       utilisé tel quel, AUCUN appel de login n'est nécessaire ;
-     - sinon le flux client_credentials (CLEYROP_CLIENT_SECRET) — compte de
-       service.
-   On n'appelle `login_client_credentials()` QUE s'il y a un client_secret ET
-   pas de token. (L'ancien code l'appelait toujours -> échec quand aucun secret
-   n'était injecté, même si un token était disponible.)
+1. **Authentification flexible** : le SDK accepte trois modes. Priorité, pensée
+   pour un Tool déployé sur La Fabrique :
+     - **compte de service** (CLEYROP_CLIENT_ID + CLEYROP_CLIENT_SECRET) via le
+       flux client_credentials — c'est l'identité injectée par La Fabrique, elle
+       est PRIORITAIRE quand elle est présente ;
+     - sinon, un token pré-obtenu (CLEYROP_TOKEN) — token de service/personnel,
+       utilisé tel quel (Bearer), sans login.
+   Cette priorité évite qu'un CLEYROP_TOKEN résiduel (ou invalide) ne masque les
+   client_credentials injectés par la plateforme.
 
 2. **Résolution d'URL en cluster** : depuis un pod hors namespace `cleyrop`, la
    forme courte `.svc` de `ClientConfig.internal()` ne résout pas ; on utilise le
@@ -74,7 +74,9 @@ def _resolve_config():
             verify_ssl=False,
         )
 
-    auth_mode = "token" if cfg.token else ("client_credentials" if cfg.client_secret else "none")
+    auth_mode = (
+        "client_credentials" if cfg.client_secret else ("token" if cfg.token else "none")
+    )
     info = {
         "url_mode": url_mode,
         "auth_mode": auth_mode,
@@ -101,12 +103,13 @@ def _build_client():
     cfg, _info = _resolve_config()
     client = CleyropClient(cfg)
 
-    # Auth : token pré-obtenu -> utilisé tel quel (rien à faire) ;
-    # sinon client_credentials si un secret est disponible.
-    if cfg.token:
-        pass  # le client applique déjà le token (Authorization: Bearer ...)
-    elif cfg.client_secret:
+    # Priorité au compte de service (identité injectée par La Fabrique) ; le
+    # login_client_credentials() écrase un éventuel token résiduel. À défaut, on
+    # utilise le token pré-obtenu tel quel (déjà appliqué par le client).
+    if cfg.client_secret:
         client.login_client_credentials()
+    elif cfg.token:
+        pass  # le client applique déjà le token (Authorization: Bearer ...)
     else:
         raise RuntimeError(
             "Authentification Cleyrop indisponible : ni CLEYROP_TOKEN (token de "
@@ -152,7 +155,7 @@ def auth_diagnostics(live: bool = True) -> dict:
     client = None
     try:
         client = CleyropClient(cfg)
-        if not cfg.token and cfg.client_secret:
+        if cfg.client_secret:
             client.login_client_credentials()
         me = client.me()
         result.update(
