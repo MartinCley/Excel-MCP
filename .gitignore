@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.py[cod]
+.env
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+*.xlsx
+!examples/*.xlsx
+.excel-mcp/

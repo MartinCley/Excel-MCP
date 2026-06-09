@@ -1,0 +1,33 @@
+{
+  "title": "Rapport de ventes T1 2026",
+  "author": "martin.hamelle@cleyrop.com",
+  "subject": "Synthèse commerciale trimestrielle",
+  "theme": "cleyrop",
+  "doc_type": "rapport",
+  "sheets": [
+    {
+      "name": "Ventes par région",
+      "title": "Ventes par région — T1 2026",
+      "totals_row": true,
+      "columns": [
+        { "header": "Région", "key": "region", "type": "text", "width": 22 },
+        { "header": "CA HT", "key": "ca", "type": "currency", "total": "sum" },
+        { "header": "Marge", "key": "marge", "type": "percent" },
+        { "header": "Commandes", "key": "commandes", "type": "integer", "total": "sum" },
+        { "header": "Dernière vente", "key": "last_sale", "type": "date" }
+      ],
+      "rows": [
+        { "region": "Île-de-France", "ca": 184500.5, "marge": 0.312, "commandes": 142, "last_sale": "2026-03-29" },
+        { "region": "Auvergne-Rhône-Alpes", "ca": 98230.0, "marge": 0.275, "commandes": 88, "last_sale": "2026-03-30" },
+        { "region": "Nouvelle-Aquitaine", "ca": 67120.75, "marge": 0.241, "commandes": 61, "last_sale": "2026-03-27" },
+        { "region": "Hauts-de-France", "ca": 54310.2, "marge": 0.198, "commandes": 53, "last_sale": "2026-03-31" }
+      ],
+      "conditional_formats": [
+        { "column": "Marge", "rule": "color_scale" }
+      ],
+      "charts": [
+        { "type": "bar", "title": "CA HT par région", "category_column": "region", "value_columns": ["ca"] }
+      ]
+    }
+  ]
+}

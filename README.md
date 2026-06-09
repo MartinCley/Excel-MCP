@@ -1,0 +1,160 @@
+# Génération Excel → Cleyrop MCP
+
+Serveur **MCP** qui **génère des fichiers Excel (.xlsx)** mis en forme à partir
+d'une demande utilisateur et les dépose dans les **données de travail** d'un
+projet **Cleyrop** (via `cleyrop-sdk`).
+
+POC inspiré de la note interne *« Génération de documents »*, packagé selon la
+convention des **tools MCP** de [La Fabrique](https://cleyrop.gitbook.io/docs/la-fabrique/devspace)
+(même structure que `tool-sharepoint`).
+
+## Principe : séparer contenu et mise en forme
+
+Le LLM ne produit **jamais** de mise en forme : il produit du **contenu
+structuré**, et un **moteur de rendu** distinct applique le style depuis un thème.
+
+```
+LLM ──> Contenu structuré (WorkbookSpec) ──> Moteur de rendu (openpyxl) ──> Thème ──> .xlsx
+                                                                                        │
+                                                          cleyrop-sdk.upload_file()  ──▶  Données de travail (projet Cleyrop)
+```
+
+Avantages : on change de thème sans toucher au prompt, on teste contenu et rendu
+séparément, et le même contenu pourrait alimenter d'autres formats plus tard.
+Bibliothèque : **openpyxl** (recommandée dans la note).
+
+## Tools exposés
+
+| Tool | Rôle |
+|------|------|
+| `generate_excel(spec, project=None, cleyrop_folder=None, user=None)` | Génère le .xlsx et le dépose dans un projet Cleyrop. Sans `project` : sauvegarde locale (mode test). |
+| `cleyrop_list_projects()` | Lister les projets Cleyrop (id / slug) pour le paramètre `project` |
+| `get_excel_schema()` | JSON Schema complet de la `WorkbookSpec` attendue |
+
+### Capacités de rendu
+
+Multi-feuilles · titre · entêtes stylées · colonnes typées
+(`text/number/integer/currency/percent/date/datetime`) · formats de nombre auto
+ou personnalisés · largeurs auto · zébrage · volet figé · filtres · ligne de
+totaux (`sum/avg/count/min/max` via formules Excel) · mise en forme conditionnelle
+(`color_scale/data_bar/greater_than/less_than`) · graphiques natifs
+(`bar/line/pie`) · thèmes (`cleyrop`, `default`, `minimal`).
+
+## Architecture
+
+| Fichier | Rôle |
+|---|---|
+| [src/excel_mcp/models.py](src/excel_mcp/models.py) | Schéma du **contenu** (Pydantic) : classeur → feuilles → colonnes typées → lignes |
+| [src/excel_mcp/themes.py](src/excel_mcp/themes.py) | Thèmes de **mise en forme** (couleurs, polices) |
+| [src/excel_mcp/renderer.py](src/excel_mcp/renderer.py) | **Moteur de rendu** : spec → `openpyxl.Workbook` |
+| [src/excel_mcp/cleyrop_io.py](src/excel_mcp/cleyrop_io.py) | Wrapper **cleyrop-sdk** (dépôt dans les données de travail) |
+| [src/excel_mcp/storage.py](src/excel_mcp/storage.py) | Nommage `{timestamp}_{user}_{type}_{slug}.xlsx` + stockage local (fallback) |
+| [src/excel_mcp/server.py](src/excel_mcp/server.py) | **Serveur MCP** (FastMCP) exposant les tools |
+| [main.py](main.py) | Point d'entrée conteneur (transport HTTP streamable-http) |
+
+---
+
+## 1. Configuration côté Cleyrop
+
+Le `cleyrop-sdk` s'authentifie via `ClientConfig.from_env()` +
+`login_client_credentials()`. Dans un **Tool/App de La Fabrique**, les variables
+de client credentials sont normalement **injectées automatiquement**.
+
+> Les noms exacts des variables dépendent de ton instance — vérifie-les dans la
+> [doc cleyrop-sdk](https://cleyrop.gitbook.io/docs/support-and-ressources/references-techniques-api-sdk/sdk-cleyrop-sdk).
+> Si l'injection ne suffit pas, renseigne-les dans `.env` (voir `.env.example`).
+
+Le package `cleyrop-sdk` est privé (registre GitLab) : l'installation nécessite
+`UV_INDEX_CLEYROP_SDK_GITLAB_USERNAME` / `..._PASSWORD` (injectées au build).
+
+## 2. Installation (DevSpace)
+
+```bash
+cd /home/cleyrop/tool-excel
+uv venv && source .venv/bin/activate
+
+# cleyrop-sdk vient d'un registre privé GitLab :
+export UV_INDEX_CLEYROP_SDK_GITLAB_USERNAME=...
+export UV_INDEX_CLEYROP_SDK_GITLAB_PASSWORD=...
+uv sync
+```
+
+Copie `.env.example` → `.env` si besoin de surcharger des variables.
+
+## 3. Build de l'image (Docker / La Fabrique)
+
+Le [Dockerfile](Dockerfile) suit la convention des tools MCP Cleyrop : base
+`astral/uv`, `uv sync`, serveur exposé en **HTTP** (streamable-http) sur le port
+`MCP_PORT` (défaut **8000**, endpoint `/mcp`).
+
+`cleyrop-sdk` est résolu par **uv** via l'index `cleyrop-sdk-gitlab` déclaré dans
+`pyproject.toml` ; uv s'authentifie avec les variables
+`UV_INDEX_CLEYROP_SDK_GITLAB_USERNAME` / `_PASSWORD` **injectées par
+l'environnement de build Cleyrop** — aucun secret à passer au build.
+
+```bash
+# build local (hors Cleyrop) : exporter d'abord les credentials du registre
+export UV_INDEX_CLEYROP_SDK_GITLAB_USERNAME=...
+export UV_INDEX_CLEYROP_SDK_GITLAB_PASSWORD=...
+docker build -t excel-cleyrop-mcp .
+docker run --rm -p 8000:8000 --env-file .env excel-cleyrop-mcp
+```
+
+> Dans **La Fabrique** : *Registre interne → Créer une image → Dépôt interne →*
+> dépôt `tool-excel`, branche `v1`, chemin du Dockerfile `Dockerfile`.
+
+### Variables d'environnement de l'instance (Cleyrop)
+
+| Variable | Portée | Valeur |
+|----------|--------|--------|
+| `MCP_PORT` | globale | `8000` (= « port exposé » de l'instance) |
+| `MCP_HOST` | globale (option) | `0.0.0.0` |
+| `MCP_TRANSPORT` | globale (option) | `streamable-http` |
+| *(client credentials cleyrop-sdk)* | globale | injectées par La Fabrique (sinon `.env`) |
+
+## 4. Usage local (client MCP de bureau, stdio)
+
+Pour tester sans déploiement, le serveur tourne aussi en **stdio** via la
+commande `excel-cleyrop-mcp` :
+
+```json
+{
+  "mcpServers": {
+    "excel-cleyrop": {
+      "command": "/home/cleyrop/tool-excel/.venv/bin/excel-cleyrop-mcp",
+      "env": { "EXCEL_MCP_EXPORT_DIR": "~/.excel-mcp/exports" }
+    }
+  }
+}
+```
+
+Sans paramètre `project`, `generate_excel` sauvegarde le fichier localement
+(`EXCEL_MCP_EXPORT_DIR`) — pratique pour tester le rendu sans projet Cleyrop.
+
+## Exemple d'usage (depuis un client MCP)
+
+1. `cleyrop_list_projects()` → récupère l'id/slug du projet.
+2. *« fais-moi un tableau Excel des ventes T1 par région avec totaux et un
+   graphique, dépose-le dans le projet X »* → le LLM construit la `WorkbookSpec`
+   et appelle `generate_excel(spec, project="X", cleyrop_folder="exports/2026")`.
+
+Voir [examples/example_spec.json](examples/example_spec.json) pour une spec
+complète (devise, pourcentages, dates, totaux, mise en forme conditionnelle,
+graphique).
+
+## Tests
+
+```bash
+PYTHONPATH=src python -m pytest tests/ -q
+```
+
+Tests de non-régression du moteur de rendu (contenu, formats, formules, nommage).
+
+## Feuille de route
+
+- **Pré-visualisation** : convertir le .xlsx en aperçu (cf. note : XLSX→PDF via
+  Gotenberg, déjà utilisé pour le flux DOCX).
+- **Templates XLSX versionnés** : lire un classeur modèle (entêtes/styles nommés)
+  plutôt que tout générer from scratch — `openpyxl` le permet.
+- **Génération incrémentale** pour les gros classeurs (plan → données →
+  validation → assemblage).
