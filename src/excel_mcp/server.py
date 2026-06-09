@@ -98,6 +98,22 @@ async def download_file(request: Request):
     return FileResponse(path, media_type=XLSX_MIME, filename=path.name)
 
 
+@mcp.resource(
+    "excel://download/{token}",
+    name="excel-download",
+    title="Fichier Excel généré",
+    description="Classeur .xlsx généré, lisible via resources/read (sans URL publique).",
+    mime_type=XLSX_MIME,
+)
+def read_download(token: str) -> bytes:
+    """Renvoie le binaire d'un fichier généré, par token (lecture MCP)."""
+    path = downloads.resolve(token)
+    if path is None:
+        raise FileNotFoundError(f"Fichier introuvable ou expiré (token={token}).")
+    logger.info("resource read %s", path.name)
+    return path.read_bytes()
+
+
 @mcp.tool(structured_output=False)
 def generate_excel(
     spec: WorkbookSpec,
@@ -201,50 +217,46 @@ def generate_excel(
 
     logger.info("generate_excel download ready: %s -> %s (base=%r)", filename, url, base)
 
+    # URI MCP lisible (resources/read) — fonctionne en interne, sans URL publique.
+    mcp_uri = f"excel://download/{token}"
+
     if base:
-        # URL publique configurée : on pousse le LLM à transmettre le lien tel quel.
         summary_text = (
-            "IMPORTANT : transmets ce lien de téléchargement à l'utilisateur, "
-            "TEL QUEL et en entier, sans le reformuler ni l'omettre.\n\n"
+            "Le fichier Excel est joint comme ressource téléchargeable. "
+            "Transmets aussi ce lien direct à l'utilisateur, tel quel :\n\n"
             f"{url}\n\n"
             f"(Fichier : {filename} — feuilles : {sheets_recap})"
         )
     else:
-        # Pas d'URL publique (déploiement interne) : le lien n'est PAS joignable
-        # depuis le navigateur -> orienter vers le dépôt dans un projet.
         summary_text = (
-            f"Fichier Excel généré ({filename}, feuilles : {sheets_recap}), mais "
-            "AUCUN moyen de téléchargement direct n'est disponible : ce tool n'a "
-            "pas d'URL publique (EXCEL_MCP_PUBLIC_URL non défini).\n\n"
-            "Pour livrer le fichier à l'utilisateur, relance `generate_excel` en "
-            "précisant `project` (id ou slug d'un projet Cleyrop) : le fichier "
-            "sera déposé dans les données de travail du projet, où l'utilisateur "
-            "pourra le télécharger depuis l'interface Cleyrop. Le dépôt nécessite "
-            "un compte de service avec droits d'écriture (cf. `cleyrop_diagnose`)."
+            f"Fichier Excel généré : {filename} (feuilles : {sheets_recap}).\n"
+            "Il est joint à cette réponse comme RESSOURCE TÉLÉCHARGEABLE "
+            f"(uri MCP : {mcp_uri}). Propose à l'utilisateur de l'enregistrer.\n\n"
+            "Si ton interface n'affiche pas la pièce jointe, relance "
+            "`generate_excel` avec `project` pour déposer le fichier dans un "
+            "projet Cleyrop (téléchargeable depuis l'UI Projets)."
         )
     summary = TextContent(type="text", text=summary_text)
+
+    # Canaux : (1) ResourceLink vers la ressource MCP lisible — lecture via la
+    # connexion MCP, sans URL publique ; (2) blob embarqué (fallback).
+    link = ResourceLink(
+        type="resource_link",
+        uri=mcp_uri,
+        name=filename,
+        title="Télécharger le fichier Excel",
+        mimeType=XLSX_MIME,
+        size=meta["size_bytes"],
+    )
     blob = EmbeddedResource(
         type="resource",
         resource=BlobResourceContents(
-            uri=f"excel://exports/{filename}",
+            uri=mcp_uri,
             mimeType=XLSX_MIME,
             blob=base64.b64encode(data).decode("ascii"),
         ),
     )
-    out: list = [summary]
-    if base:  # ResourceLink exige une URI absolue
-        out.append(
-            ResourceLink(
-                type="resource_link",
-                uri=url,
-                name=filename,
-                title="Télécharger le fichier Excel",
-                mimeType=XLSX_MIME,
-                size=meta["size_bytes"],
-            )
-        )
-    out.append(blob)
-    return out
+    return [summary, link, blob]
 
 
 @mcp.tool()

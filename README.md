@@ -47,9 +47,15 @@ Bibliothèque : **openpyxl** (recommandée dans la note).
 > où l'utilisateur le télécharge depuis l'UI *Projets*. Le dépôt exige un
 > **compte de service avec droits d'écriture** (vérifie avec `cleyrop_diagnose`).
 >
-> **Lien de téléchargement (si URL publique).** Le serveur expose aussi une route
-> `GET /download/{token}` et renvoie un lien cliquable. À n'utiliser que si le
-> tool est exposé publiquement : renseigne alors `EXCEL_MCP_PUBLIC_URL`.
+> **Ressource MCP lisible (sans URL).** `generate_excel` joint aussi le fichier
+> comme **ressource MCP** (`ResourceLink` vers `excel://download/{token}`, +
+> blob embarqué). Un client qui sait lire les ressources peut récupérer le
+> fichier **via la connexion MCP elle-même** (`resources/read`), sans aucune URL
+> publique. Dépend du support côté client (panneau ressources / pièces jointes).
+>
+> **Lien de téléchargement HTTP (si URL publique).** Le serveur expose aussi une
+> route `GET /download/{token}`. À n'utiliser que si le tool est exposé
+> publiquement : renseigne alors `EXCEL_MCP_PUBLIC_URL`.
 
 ### Capacités de rendu
 

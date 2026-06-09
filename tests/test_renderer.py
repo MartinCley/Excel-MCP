@@ -94,6 +94,43 @@ def test_download_path_returns_xlsx_blob():
     assert wb.active.title == "Ventes par région"
 
 
+def test_mcp_readable_resource(tmp_path, monkeypatch):
+    """generate_excel expose le fichier via une ressource MCP lisible (sans URL)."""
+    monkeypatch.setenv("EXCEL_MCP_DOWNLOAD_DIR", str(tmp_path))
+    monkeypatch.delenv("EXCEL_MCP_DEFAULT_PROJECT", raising=False)
+    monkeypatch.delenv("CLEYROP_PROJECT_SLUG", raising=False)
+    import asyncio
+    import base64
+    import io
+    import importlib
+
+    import excel_mcp.downloads as downloads
+
+    importlib.reload(downloads)
+
+    from openpyxl import load_workbook
+
+    from excel_mcp.server import mcp
+
+    spec = json.loads(
+        (Path(__file__).parents[1] / "examples" / "example_spec.json").read_text()
+    )
+
+    async def run():
+        content = await mcp.call_tool("generate_excel", {"spec": spec})
+        content = content[0] if isinstance(content, tuple) else content
+        link = next(b for b in content if getattr(b, "type", None) == "resource_link")
+        uri = str(link.uri)
+        assert uri.startswith("excel://download/")
+        rc = list(await mcp.read_resource(uri))[0]
+        data = rc.content if isinstance(rc.content, (bytes, bytearray)) else base64.b64decode(rc.content)
+        return data
+
+    data = asyncio.run(run())
+    assert load_workbook(io.BytesIO(data)).active.title == "Ventes par région"
+    importlib.reload(downloads)
+
+
 def test_download_http_route(tmp_path, monkeypatch):
     """La route /download/{token} sert le fichier en pièce jointe."""
     monkeypatch.setenv("EXCEL_MCP_DOWNLOAD_DIR", str(tmp_path))
