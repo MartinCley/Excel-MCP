@@ -18,14 +18,22 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import tempfile
 
 from mcp.server.fastmcp import Context, FastMCP
-from mcp.types import BlobResourceContents, EmbeddedResource, TextContent
+from mcp.types import (
+    BlobResourceContents,
+    EmbeddedResource,
+    ResourceLink,
+    TextContent,
+)
 from pydantic import Field
 from starlette.requests import Request
 from starlette.responses import FileResponse, PlainTextResponse
+
+logger = logging.getLogger("excel_mcp")
 
 from . import downloads
 from .cleyrop_io import CleyropUploader
@@ -81,9 +89,12 @@ mcp = FastMCP(
 @mcp.custom_route("/download/{token}", methods=["GET"])
 async def download_file(request: Request):
     """Sert un fichier généré (lien de téléchargement cliquable)."""
-    path = downloads.resolve(request.path_params.get("token", ""))
+    token = request.path_params.get("token", "")
+    path = downloads.resolve(token)
     if path is None:
+        logger.info("download MISS token=%s", token)
         return PlainTextResponse("Fichier introuvable ou expiré.", status_code=404)
+    logger.info("download HIT %s", path.name)
     return FileResponse(path, media_type=XLSX_MIME, filename=path.name)
 
 
@@ -177,8 +188,21 @@ def generate_excel(
     base = _public_base_url(ctx)
     url = f"{base}/download/{token}" if base else f"/download/{token}"
 
-    # 2) Blob embarqué (pour les clients MCP qui savent le rendre).
-    resource = EmbeddedResource(
+    logger.info("generate_excel download ready: %s -> %s", filename, url)
+
+    # Canaux multiples pour maximiser les chances que l'URL atteigne l'utilisateur :
+    # 1) texte MINIMAL centré sur l'URL, avec consigne explicite de ne pas l'omettre ;
+    # 2) ResourceLink (lien de ressource) ; 3) blob embarqué.
+    summary = TextContent(
+        type="text",
+        text=(
+            "IMPORTANT : transmets ce lien de téléchargement à l'utilisateur, "
+            "TEL QUEL et en entier, sans le reformuler ni l'omettre.\n\n"
+            f"{url}\n\n"
+            f"(Fichier : {filename} — feuilles : {sheets_recap})"
+        ),
+    )
+    blob = EmbeddedResource(
         type="resource",
         resource=BlobResourceContents(
             uri=f"excel://exports/{filename}",
@@ -186,18 +210,20 @@ def generate_excel(
             blob=base64.b64encode(data).decode("ascii"),
         ),
     )
-    summary = TextContent(
-        type="text",
-        text=(
-            f"✓ Fichier Excel généré : **{filename}** (thème {spec.theme}).\n"
-            f"Feuilles : {sheets_recap}. Taille : {meta['size_bytes']} octets.\n\n"
-            f"👉 **[Télécharger le fichier]({url})**\n"
-            f"Lien direct : {url}\n\n"
-            "Pour le déposer dans un projet Cleyrop, relance avec `project` "
-            "(nécessite un compte de service avec droits d'écriture)."
-        ),
-    )
-    return [summary, resource]
+    out: list = [summary]
+    if base:  # ResourceLink exige une URI absolue
+        out.append(
+            ResourceLink(
+                type="resource_link",
+                uri=url,
+                name=filename,
+                title="Télécharger le fichier Excel",
+                mimeType=XLSX_MIME,
+                size=meta["size_bytes"],
+            )
+        )
+    out.append(blob)
+    return out
 
 
 @mcp.tool()
